@@ -1,18 +1,22 @@
 <script>
-  import { onMount } from "svelte";
-  // import LibRaw from "libraw-wasm";
+  import { onMount, tick } from "svelte";
   import init, { run_wasm_pixel_pipeline } from "../pichromatic-pipeline/pichromatic_pipeline.js";
 
   let raw_image = null;
-  let libraw_module = null;
   let isReady = false;
   let isProcessing = false;
   let status = "Initializing LibRaw...";
+  
+  // Timer variables
+  let processingTime = 0;
+  let startTime = 0;
+
+  let canvasRef;
 
   let pipeline = `
 [[pipeline_modules]]
 name = "Demosaic"
-algorithm = "superfast"
+algorithm = "fast"
 
 [[pipeline_modules]]
 name = "CFACoeffs"
@@ -20,10 +24,9 @@ name = "CFACoeffs"
 [[pipeline_modules]]
 name = "HighlightReconstruction"
 
-
 [[pipeline_modules]]
 name = "Exp"
-ev = 3
+ev = 3.5
 
 [[pipeline_modules]]
 name = "Contrast"
@@ -47,16 +50,14 @@ name = "CST"
 target_color_space = "Srgb"
 `;
 
-  // Initialize the WASM module when the component loads
   onMount(async () => {
     try {
-      // LibRaw() returns a Promise that resolves when the WASM is compiled and ready
       await init();
       isReady = true;
       status = "Ready to process";
     } catch (e) {
       console.error(e);
-      status = "Failed to load LibRaw WASM";
+      status = "Failed to load WASM";
     }
   });
 
@@ -64,6 +65,10 @@ target_color_space = "Srgb"
     const file = event.target.files[0];
     if (!file || !isReady) return;
 
+    // --- START TIMER ---
+    startTime = performance.now();
+    processingTime = 0; // Reset previous time
+    
     isProcessing = true;
     status = "Reading file...";
     raw_image = null;
@@ -71,37 +76,86 @@ target_color_space = "Srgb"
     try {
       const buffer = await file.arrayBuffer();
       const fileBytes = new Uint8Array(buffer);
-      let r = run_wasm_pixel_pipeline(fileBytes, pipeline)
-      console.log(r)
+      
+      status = "Running Pixel Pipeline...";
+      
+      const result = run_wasm_pixel_pipeline(fileBytes, pipeline);
+      console.log("Rust Result:", result);
+
+      raw_image = {
+        meta: {
+            width: result.width,
+            height: result.height,
+            camera_make: "Processed", 
+            camera_model: "Raw Image" 
+        }
+      };
+
+      await tick();
+      drawToCanvas(result);
+      
+      // --- STOP TIMER ---
+      const endTime = performance.now();
+      processingTime = (endTime - startTime).toFixed(2); // Calculate diff in ms
+
+      status = "Done";
+
     } catch (err) {
       console.error("pichromatic processing error:", err);
       status = "Error processing RAW file";
-      isProcessing = false;
     } finally {
-      // isProcessing = false; // Keep it 'processing' visually if you move to next step immediately
       isProcessing = false;
     }
   }
+
+  function drawToCanvas(image) {
+    if (!canvasRef) return;
+
+    canvasRef.width = image.width;
+    canvasRef.height = image.height;
+
+    const ctx = canvasRef.getContext('2d');
+    
+    const src = image.data; 
+    const totalPixels = image.width * image.height;
+    const dst = new Uint8ClampedArray(totalPixels * 4);
+
+    for (let i = 0; i < totalPixels; i++) {
+        const srcIdx = i * 3;
+        const dstIdx = i * 4;
+        
+        dst[dstIdx]     = src[srcIdx];     // R
+        dst[dstIdx + 1] = src[srcIdx + 1]; // G
+        dst[dstIdx + 2] = src[srcIdx + 2]; // B
+        dst[dstIdx + 3] = 255;             // Alpha
+    }
+
+    const imgData = new ImageData(dst, image.width, image.height);
+    ctx.putImageData(imgData, 0, 0);
+  }
 </script>
 
-<div class="min-h-screen bg-neutral-950 text-neutral-200 flex flex-col items-center justify-center p-6 font-sans">
+<div class="min-h-screen bg-neutral-950 text-neutral-200 flex flex-col items-center justify-start p-6 font-sans">
   
-  <div class="w-full max-w-2xl bg-neutral-900 rounded-xl border border-neutral-800 shadow-2xl overflow-hidden">
+  <div class="w-full max-w-6xl bg-neutral-900 rounded-xl border border-neutral-800 shadow-2xl overflow-hidden">
     
-    <div class="p-8 border-b border-neutral-800 bg-neutral-900/50">
+    <div class="p-8 border-b border-neutral-800 bg-neutral-900/50 flex justify-between items-center">
       <h1 class="text-2xl font-bold bg-gradient-to-r from-orange-400 to-red-500 bg-clip-text text-transparent">
-        Pichromatic <span class="text-neutral-600 font-light">| LibRaw</span>
+        Pichromatic <span class="text-neutral-600 font-light">| Native</span>
       </h1>
+      
+      {#if processingTime > 0}
+        <div class="bg-neutral-800 px-4 py-2 rounded-full border border-neutral-700 flex items-center space-x-2">
+            <svg class="w-4 h-4 text-orange-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+            <span class="font-mono text-orange-400 font-bold">{processingTime} ms</span>
+        </div>
+      {/if}
     </div>
 
     <div class="p-8 space-y-6">
       
       <div class="relative">
-        <label 
-          class="flex flex-col items-center justify-center w-full h-40 border-2 border-dashed 
-                 rounded-xl cursor-pointer transition-all duration-200
-                 {isReady ? 'border-neutral-700 hover:border-orange-500 hover:bg-neutral-800' : 'border-neutral-800 opacity-50 cursor-not-allowed'}">
-          
+        <label class="flex flex-col items-center justify-center w-full h-32 border-2 border-dashed rounded-xl cursor-pointer transition-all duration-200 {isReady ? 'border-neutral-700 hover:border-orange-500 hover:bg-neutral-800' : 'border-neutral-800 opacity-50 cursor-not-allowed'}">
           <div class="flex flex-col items-center justify-center pt-5 pb-6">
             {#if isProcessing}
               <svg class="w-8 h-8 text-orange-500 animate-spin mb-2" fill="none" viewBox="0 0 24 24">
@@ -110,38 +164,31 @@ target_color_space = "Srgb"
               </svg>
               <p class="text-sm text-neutral-400">{status}</p>
             {:else}
-              <svg class="w-10 h-10 text-neutral-500 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
+              <svg class="w-8 h-8 text-neutral-500 mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
               <p class="text-sm text-neutral-400"><span class="font-bold text-neutral-300">Upload RAW</span></p>
-              <p class="text-xs text-neutral-600 mt-1 uppercase tracking-wide">{isReady ? 'System Ready' : 'Initializing...'}</p>
             {/if}
           </div>
-
-          <input 
-            type="file" 
-            accept=".dng,.cr2,.nef,.arw,.orf,.rw2,.RAF"
-            class="hidden" 
-            on:change={handleFileUpload}
-            disabled={!isReady || isProcessing}
-          />
+          <input type="file" accept=".dng,.cr2,.nef,.arw,.orf,.rw2,.RAF" class="hidden" on:change={handleFileUpload} disabled={!isReady || isProcessing} />
         </label>
       </div>
 
       {#if raw_image}
-        <div class="grid grid-cols-2 gap-4 mt-6">
-          <div class="bg-neutral-950 p-4 rounded border border-neutral-800">
-            <div class="text-xs text-neutral-500 uppercase">Camera Model</div>
-            <div class="text-lg font-mono text-orange-400">{raw_image.meta.camera_make} - {raw_image.meta.camera_model}</div>
-          </div>
-          <div class="bg-neutral-950 p-4 rounded border border-neutral-800">
-            <div class="text-xs text-neutral-500 uppercase">Dimensions</div>
-            <div class="text-lg font-mono text-blue-400">{raw_image.meta.width} x {raw_image.meta.height}</div>
-          </div>
-          <div class="col-span-2 bg-neutral-950 p-4 rounded border border-neutral-800">
-             <div class="text-xs text-neutral-500 uppercase mb-2">Internal Object</div>
-             <code class="text-xs text-green-600 break-all font-mono">
-               {JSON.stringify({ ...raw_image.meta }, null, 2)}
-             </code>
-          </div>
+        <div class="space-y-4 animate-in fade-in duration-500">
+            <div class="flex justify-between items-end pb-2 border-b border-neutral-800">
+                <div class="text-sm text-neutral-500">
+                    {raw_image.meta.camera_make} {raw_image.meta.camera_model}
+                </div>
+                <div class="text-sm font-mono text-blue-400">
+                    {raw_image.meta.width} × {raw_image.meta.height} px
+                </div>
+            </div>
+
+            <div class="w-full bg-black rounded shadow-2xl border border-neutral-800 overflow-hidden relative min-h-[400px]">
+                <canvas 
+                    bind:this={canvasRef}
+                    class="w-full h-auto block object-contain"
+                ></canvas>
+            </div>
         </div>
       {/if}
 
