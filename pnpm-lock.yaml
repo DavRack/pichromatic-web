@@ -7,6 +7,13 @@ settings:
 importers:
 
   .:
+    dependencies:
+      dcraw:
+        specifier: ^1.0.3
+        version: 1.0.3
+      libraw-wasm:
+        specifier: ^1.1.2
+        version: 1.1.2
     devDependencies:
       '@eslint/compat':
         specifier: ^1.4.0
@@ -697,6 +704,9 @@ packages:
     engines: {node: '>=4'}
     hasBin: true
 
+  dcraw@1.0.3:
+    resolution: {integrity: sha512-Eer+8s95I1itFQUCOqMxNNLPLR0MPjBHxuPY7AgbdcMY/aohbJhf8/mvA+NqKUj+MWm0fEKm17CmESqbzzcvZg==}
+
   debug@4.4.3:
     resolution: {integrity: sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==}
     engines: {node: '>=6.0'}
@@ -914,6 +924,9 @@ packages:
   levn@0.4.1:
     resolution: {integrity: sha512-+bT2uH4E5LGE7h/n3evcS/sQlJXCpIp6ym8OWJ5eV6+67Dsql/LaaT7qJBAt2rzfoa/5QBGBhxDix1dMt2kQKQ==}
     engines: {node: '>= 0.8.0'}
+
+  libraw-wasm@1.1.2:
+    resolution: {integrity: sha512-lOVdqbzCkvsLtMoTz41Pc3alQptWHCyD71jGBTnQmoNK5CTVayXGqtTSBntLil7YaO3h/yESx7e9jMskMtnOEQ==}
 
   lightningcss-android-arm64@1.30.2:
     resolution: {integrity: sha512-BH9sEdOCahSgmkVhBLeU7Hc9DWeZ1Eb6wNS6Da8igvUwAe0sqROHddIlvU06q3WyXVEOYDZ6ykBZQnjTbmo4+A==}
@@ -1863,6 +1876,8 @@ snapshots:
 
   cssesc@3.0.0: {}
 
+  dcraw@1.0.3: {}
+
   debug@4.4.3:
     dependencies:
       ms: 2.1.3
@@ -2095,6 +2110,8 @@ snapshots:
     dependencies:
       prelude-ls: 1.2.1
       type-check: 0.4.0
+
+  libraw-wasm@1.1.2: {}
 
   lightningcss-android-arm64@1.30.2:
     optional: true
