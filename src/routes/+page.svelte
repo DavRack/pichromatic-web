@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  // Ensure subsample_bayer is exported in your Rust lib.rs
   import init, { get_raw_img, run_wasm_pixel_pipeline, crop_bayer_center } from "../pichromatic-pipeline/pichromatic_pipeline.js";
 
   // --- App State ---
@@ -9,20 +10,21 @@
   let errorMessage = "";
     
   // Data State
-  let decodedRawImage = null; // STAGE 1: The decoded Bayer data
-  let lowdecodedRawImage = null; // STAGE 1: The decoded Bayer data
-  let processedResult = null; // STAGE 2: The final RGB image
+  let decodedRawImage = null;    // Full Resolution
+  let lowDecodedRawImage = null; // Subsampled (Fast)
+  let processedResult = null;    
     
   let canvasRef;
-  let processingTime: Number = 0;
+  let processingTime = 0;
+  let currentMode = "None"; // 'preview' or 'final'
    
-  // --- Animation Frame State (Debouncing) ---
+  // --- Concurrency State ---
   let rafId;
 
   // --- Pipeline Configuration ---
   let pipeline = {
     pipeline_modules: [
-      { name: "Demosaic", algorithm: "markesteijn" },
+      { name: "Demosaic", algorithm: "fast" }, 
       { name: "CFACoeffs" },
       { name: "HighlightReconstruction" },
       { name: "Exp", ev: 3.0 },
@@ -45,7 +47,6 @@
     }
   });
 
-  // --- STAGE 1: Upload & Decode ---
   async function handleFileUpload(event) {
     const file = event.target.files[0];
     if (!file || !isReady) return;
@@ -53,20 +54,24 @@
     try {
       status = "Reading file...";
       isProcessing = true;
-        
+      
       const buffer = await file.arrayBuffer();
       const fileBytes = new Uint8Array(buffer);
-        
+      
       status = "Decoding RAW data...";
-      // 1. Decode ONLY ONCE
+      
+      // 1. Decode Full Res
       decodedRawImage = get_raw_img(fileBytes);
-      lowdecodedRawImage = crop_bayer_center(decodedRawImage, 4);
-        
-      console.log("Decoded RAW:", decodedRawImage);
-        
-      // 2. Run the visual pipeline immediately
-      await runPipeline();
-        
+      
+      // 2. Create Low Res (Factor 4 = 1/16th pixels)
+      lowDecodedRawImage = crop_bayer_center(decodedRawImage, 4);
+      
+      console.log("Full Res:", decodedRawImage);
+      console.log("Low Res:", lowDecodedRawImage);
+      
+      // 3. Initial Run (High Res)
+      await runPipeline("final");
+      
     } catch (err) {
       console.error(err);
       status = "Error reading file";
@@ -76,36 +81,44 @@
     }
   }
 
-  // --- STAGE 2: Process Image ---
-  async function runPipeline() {
-    if (!decodedRawImage) return;
+  // --- CORE PIPELINE LOGIC ---
+  async function runPipeline(mode = "preview") {
+    if (!decodedRawImage || !lowDecodedRawImage) return;
+
+    // Guard: If we are Previewing, but the system is busy, skip this frame.
+    // However, if we are requesting "final", we generally want to force it or wait.
+    if (isProcessing && mode === "preview") return;
 
     isProcessing = true;
+    currentMode = mode;
     const start = performance.now();
-    status = "Processing...";
+    
+    // Select Data Source
+    const sourceImage = mode === "preview" ? lowDecodedRawImage : decodedRawImage;
+    
+    status = mode === "preview" ? "Previewing..." : "Rendering High Res...";
      
-    // UI thread yield to allow slider movement to render
+    // Yield to UI to let slider move visually
     await new Promise(r => setTimeout(r, 0)); 
 
     try {
       const jsonConfig = JSON.stringify(pipeline);
-        
-      // 3. Pass the DECODED object + JSON to Rust
-      const result_low = run_wasm_pixel_pipeline(decodedRawImage, jsonConfig);
+      
+      // Rust Call
+      const result = run_wasm_pixel_pipeline(sourceImage, jsonConfig);
 
-      processedResult = result_low;
-
+      processedResult = result;
       await tick();
       drawToCanvas(processedResult);
 
       const end = performance.now();
       processingTime = (end - start).toFixed(2);
+      status = mode === "preview" ? "Preview Active" : "Final Render Done";
 
-      status = "Done";
     } catch (e) {
       console.error("Pipeline Error:", e);
-      status = "Processing Error";
-      errorMessage = typeof e === 'string' ? e : "Check console for details";
+      status = "Error";
+      errorMessage = typeof e === 'string' ? e : "Check console";
     } finally {
       isProcessing = false;
     }
@@ -125,30 +138,41 @@
     for (let i = 0; i < totalPixels; i++) {
         const srcIdx = i * 3;
         const dstIdx = i * 4;
-        dst[dstIdx]      = src[srcIdx];      // R
-        dst[dstIdx + 1] = src[srcIdx + 1]; // G
-        dst[dstIdx + 2] = src[srcIdx + 2]; // B
-        dst[dstIdx + 3] = 255;             // A
+        dst[dstIdx]     = src[srcIdx];    
+        dst[dstIdx + 1] = src[srcIdx + 1]; 
+        dst[dstIdx + 2] = src[srcIdx + 2]; 
+        dst[dstIdx + 3] = 255;             
     }
      
     ctx.putImageData(new ImageData(dst, imageData.width, imageData.height), 0, 0);
   }
 
-  // --- UPDATED: Debounced Update Function ---
-  function updateParam(moduleIndex, key, value) {
-    // 1. Update state immediately so UI slider moves visually
-    pipeline.pipeline_modules[moduleIndex][key] = value;
-     
-    // 2. Cancel pending frame if new input comes in fast
-    if (rafId) cancelAnimationFrame(rafId);
+  // --- UPDATED: Split Event Handlers ---
 
-    // 3. Schedule processing on next animation frame
+  // 1. FAST: Called continuously while dragging (on:input)
+  function handleInput(moduleIndex, key, value) {
+    // Update Model
+    pipeline.pipeline_modules[moduleIndex][key] = value;
+    
+    // Cancel any pending frame
+    if (rafId) cancelAnimationFrame(rafId);
+    
+    // Schedule Fast Preview
     rafId = requestAnimationFrame(() => {
-        // Simple concurrency guard: if WASM is still churning, skip this frame
-        // to prevent stacking up massive lag.
-        if (isProcessing) return;
-        runPipeline();
+        runPipeline("preview");
     });
+  }
+
+  // 2. SLOW: Called when user releases the slider (on:change)
+  function handleChange(moduleIndex, key, value) {
+    // Update Model (Safety)
+    pipeline.pipeline_modules[moduleIndex][key] = value;
+    
+    // Kill any pending preview frames so they don't overwrite our final result
+    if (rafId) cancelAnimationFrame(rafId);
+    
+    // Run Final Immediately (Async)
+    runPipeline("final");
   }
 </script>
 
@@ -158,7 +182,7 @@
       <div class="h-14 border-b border-neutral-800 bg-neutral-900/50 flex items-center justify-between px-6 z-10 backdrop-blur-md">
           <div class="flex items-center space-x-4">
               <span class="text-xs font-mono text-neutral-500">STATUS</span>
-              <span class="text-xs font-bold {isProcessing ? 'text-orange-400 animate-pulse' : 'text-green-500'}">
+              <span class="text-xs font-bold {currentMode === 'preview' ? 'text-blue-400' : (isProcessing ? 'text-orange-400 animate-pulse' : 'text-green-500')}">
                 {status}
               </span>
               {#if errorMessage}
@@ -170,8 +194,10 @@
             <div class="flex items-center space-x-6">
                  {#if processingTime > 0}
                     <div class="bg-neutral-800 px-3 py-1.5 rounded border border-neutral-700 flex items-center space-x-2">
-                        <svg class="w-3.5 h-3.5 text-orange-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-                        <span class="font-mono text-orange-400 font-bold text-xs">{processingTime} ms / {(1000/processingTime).toFixed(2)} fps</span>
+                        <svg class="w-3.5 h-3.5 {currentMode === 'preview' ? 'text-blue-400' : 'text-orange-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                        <span class="font-mono {currentMode === 'preview' ? 'text-blue-400' : 'text-orange-400'} font-bold text-xs">
+                            {processingTime} ms / {(1000/processingTime).toFixed(2)} fps ({currentMode === 'preview' ? 'Low Res' : 'Full Res'})
+                        </span>
                     </div>
                  {/if}
             </div>
@@ -182,7 +208,7 @@
           {#if processedResult}
             <canvas 
                 bind:this={canvasRef}
-                class="shadow-2xl border border-neutral-800"
+                class="shadow-2xl border border-neutral-800 transition-opacity duration-300"
                 style="width: 100%; height: 100%; object-fit: contain; image-rendering: high-quality; image-rendering: -webkit-optimize-contrast;"
             ></canvas>
           {:else}
@@ -236,14 +262,16 @@
                                         max={val > 10 ? val * 2 : 10} 
                                         step="0.1"
                                         value={val} 
-                                        on:input={(e) => updateParam(index, key, parseFloat(e.target.value))}
+                                        on:input={(e) => handleInput(index, key, parseFloat(e.target.value))}
+                                        on:change={(e) => handleChange(index, key, parseFloat(e.target.value))}
                                         class="flex-1 h-1 bg-neutral-800 rounded-lg appearance-none cursor-pointer"
                                     />
                                     <input 
                                         type="number" 
                                         step="0.1"
                                         value={val} 
-                                        on:input={(e) => updateParam(index, key, parseFloat(e.target.value))}
+                                        on:input={(e) => handleInput(index, key, parseFloat(e.target.value))}
+                                        on:change={(e) => handleChange(index, key, parseFloat(e.target.value))}
                                         class="w-12 bg-neutral-900 border border-neutral-800 rounded px-1 py-0.5 text-xs text-right text-orange-400 focus:border-orange-500 focus:outline-none"
                                     />
                                 </div>
@@ -251,7 +279,8 @@
                                 <input 
                                     type="text" 
                                     value={val} 
-                                    on:input={(e) => updateParam(index, key, e.target.value)}
+                                    on:input={(e) => handleInput(index, key, e.target.value)}
+                                    on:change={(e) => handleChange(index, key, e.target.value)}
                                     class="bg-neutral-900 border border-neutral-800 rounded px-2 py-1 text-xs text-blue-400 focus:border-blue-500 focus:outline-none w-full"
                                 />
                             {/if}
