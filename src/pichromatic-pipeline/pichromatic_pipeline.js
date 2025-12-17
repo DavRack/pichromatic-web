@@ -1,8 +1,27 @@
 let wasm;
 
+function _assertClass(instance, klass) {
+    if (!(instance instanceof klass)) {
+        throw new Error(`expected instance of ${klass.name}`);
+    }
+}
+
+function getArrayF32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getFloat32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+
 function getArrayU8FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+}
+
+let cachedFloat32ArrayMemory0 = null;
+function getFloat32ArrayMemory0() {
+    if (cachedFloat32ArrayMemory0 === null || cachedFloat32ArrayMemory0.byteLength === 0) {
+        cachedFloat32ArrayMemory0 = new Float32Array(wasm.memory.buffer);
+    }
+    return cachedFloat32ArrayMemory0;
 }
 
 function getStringFromWasm0(ptr, len) {
@@ -21,6 +40,13 @@ function getUint8ArrayMemory0() {
 function passArray8ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 1, 1) >>> 0;
     getUint8ArrayMemory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function passArrayF32ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 4, 4) >>> 0;
+    getFloat32ArrayMemory0().set(arg, ptr / 4);
     WASM_VECTOR_LEN = arg.length;
     return ptr;
 }
@@ -95,6 +121,10 @@ const RGBImageFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_rgbimage_free(ptr >>> 0, 1));
 
+const WebRawImageFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_webrawimage_free(ptr >>> 0, 1));
+
 export class RGBImage {
     static __wrap(ptr) {
         ptr = ptr >>> 0;
@@ -159,17 +189,88 @@ export class RGBImage {
 }
 if (Symbol.dispose) RGBImage.prototype[Symbol.dispose] = RGBImage.prototype.free;
 
+export class WebRawImage {
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(WebRawImage.prototype);
+        obj.__wbg_ptr = ptr;
+        WebRawImageFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        WebRawImageFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_webrawimage_free(ptr, 0);
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    get data() {
+        const ret = wasm.__wbg_get_webrawimage_data(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @param {Float32Array} arg0
+     */
+    set data(arg0) {
+        const ptr0 = passArrayF32ToWasm0(arg0, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.__wbg_set_webrawimage_data(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * @returns {string}
+     */
+    get metadata() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.__wbg_get_webrawimage_metadata(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @param {string} arg0
+     */
+    set metadata(arg0) {
+        const ptr0 = passStringToWasm0(arg0, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.__wbg_set_webrawimage_metadata(this.__wbg_ptr, ptr0, len0);
+    }
+}
+if (Symbol.dispose) WebRawImage.prototype[Symbol.dispose] = WebRawImage.prototype.free;
+
 /**
  * @param {Uint8Array} file_bytes
+ * @returns {WebRawImage}
+ */
+export function get_raw_img(file_bytes) {
+    const ptr0 = passArray8ToWasm0(file_bytes, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.get_raw_img(ptr0, len0);
+    return WebRawImage.__wrap(ret);
+}
+
+/**
+ * @param {WebRawImage} web_raw_image
  * @param {string} pixel_pipeline
  * @returns {RGBImage}
  */
-export function run_wasm_pixel_pipeline(file_bytes, pixel_pipeline) {
-    const ptr0 = passArray8ToWasm0(file_bytes, wasm.__wbindgen_malloc);
+export function run_wasm_pixel_pipeline(web_raw_image, pixel_pipeline) {
+    _assertClass(web_raw_image, WebRawImage);
+    const ptr0 = passStringToWasm0(pixel_pipeline, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(pixel_pipeline, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.run_wasm_pixel_pipeline(ptr0, len0, ptr1, len1);
+    const ret = wasm.run_wasm_pixel_pipeline(web_raw_image.__wbg_ptr, ptr0, len0);
     return RGBImage.__wrap(ret);
 }
 
@@ -211,6 +312,9 @@ function __wbg_get_imports() {
     imports.wbg.__wbg___wbindgen_throw_dd24417ed36fc46e = function(arg0, arg1) {
         throw new Error(getStringFromWasm0(arg0, arg1));
     };
+    imports.wbg.__wbg_log_b43ae5be6daf566f = function(arg0, arg1) {
+        console.log(getStringFromWasm0(arg0, arg1));
+    };
     imports.wbg.__wbindgen_init_externref_table = function() {
         const table = wasm.__wbindgen_externrefs;
         const offset = table.grow(4);
@@ -227,6 +331,7 @@ function __wbg_get_imports() {
 function __wbg_finalize_init(instance, module) {
     wasm = instance.exports;
     __wbg_init.__wbindgen_wasm_module = module;
+    cachedFloat32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
 
 
