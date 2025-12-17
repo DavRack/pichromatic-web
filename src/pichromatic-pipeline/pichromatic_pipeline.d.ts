@@ -18,6 +18,8 @@ export class WebRawImage {
   metadata: string;
 }
 
+export function crop_bayer_center(image: WebRawImage, crop_factor: number): WebRawImage;
+
 export function get_raw_img(file_bytes: Uint8Array): WebRawImage;
 
 export function run_wasm_pixel_pipeline(web_raw_image: WebRawImage, pixel_pipeline: string): RGBImage;
@@ -38,6 +40,7 @@ export interface InitOutput {
   readonly __wbg_set_webrawimage_data: (a: number, b: number, c: number) => void;
   readonly __wbg_set_webrawimage_metadata: (a: number, b: number, c: number) => void;
   readonly __wbg_webrawimage_free: (a: number, b: number) => void;
+  readonly crop_bayer_center: (a: number, b: number) => number;
   readonly get_raw_img: (a: number, b: number) => number;
   readonly run_wasm_pixel_pipeline: (a: number, b: number, c: number) => number;
   readonly __wbindgen_externrefs: WebAssembly.Table;

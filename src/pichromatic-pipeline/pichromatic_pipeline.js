@@ -251,6 +251,17 @@ export class WebRawImage {
 if (Symbol.dispose) WebRawImage.prototype[Symbol.dispose] = WebRawImage.prototype.free;
 
 /**
+ * @param {WebRawImage} image
+ * @param {number} crop_factor
+ * @returns {WebRawImage}
+ */
+export function crop_bayer_center(image, crop_factor) {
+    _assertClass(image, WebRawImage);
+    const ret = wasm.crop_bayer_center(image.__wbg_ptr, crop_factor);
+    return WebRawImage.__wrap(ret);
+}
+
+/**
  * @param {Uint8Array} file_bytes
  * @returns {WebRawImage}
  */
