@@ -7,13 +7,16 @@
   let isProcessing = false;
   let status = "Initializing...";
   let errorMessage = "";
-  
+   
   // Data State
-  let decodedRawImage = null; // STAGE 1: The decoded Bayer data (Result of get_raw_img)
-  let processedResult = null; // STAGE 2: The final RGB image (Result of run_wasm_pixel_pipeline)
-  
+  let decodedRawImage = null; // STAGE 1: The decoded Bayer data
+  let processedResult = null; // STAGE 2: The final RGB image
+   
   let canvasRef;
   let processingTime: Number = 0;
+  
+  // --- Animation Frame State (Debouncing) ---
+  let rafId;
 
   // --- Pipeline Configuration ---
   let pipeline = {
@@ -49,20 +52,19 @@
     try {
       status = "Reading file...";
       isProcessing = true;
-      
+       
       const buffer = await file.arrayBuffer();
       const fileBytes = new Uint8Array(buffer);
-      
+       
       status = "Decoding RAW data...";
       // 1. Decode ONLY ONCE
-      // We store the result in 'decodedRawImage' to reuse later
       decodedRawImage = get_raw_img(fileBytes);
-      
+       
       console.log("Decoded RAW:", decodedRawImage);
-      
+       
       // 2. Run the visual pipeline immediately
       await runPipeline();
-      
+       
     } catch (err) {
       console.error(err);
       status = "Error reading file";
@@ -80,14 +82,13 @@
     const start = performance.now();
     status = "Processing...";
     
-    // UI thread yield
-    await new Promise(r => setTimeout(r, 10)); 
+    // UI thread yield to allow slider movement to render
+    await new Promise(r => setTimeout(r, 0)); 
 
     try {
       const jsonConfig = JSON.stringify(pipeline);
-      
+       
       // 3. Pass the DECODED object + JSON to Rust
-      // Rust signature: run_wasm_pixel_pipeline(image_struct, config_string)
       const result = run_wasm_pixel_pipeline(decodedRawImage, jsonConfig);
 
       processedResult = result;
@@ -131,14 +132,26 @@
     ctx.putImageData(new ImageData(dst, imageData.width, imageData.height), 0, 0);
   }
 
+  // --- UPDATED: Debounced Update Function ---
   function updateParam(moduleIndex, key, value) {
+    // 1. Update state immediately so UI slider moves visually
     pipeline.pipeline_modules[moduleIndex][key] = value;
-    runPipeline();
+    
+    // 2. Cancel pending frame if new input comes in fast
+    if (rafId) cancelAnimationFrame(rafId);
+
+    // 3. Schedule processing on next animation frame
+    rafId = requestAnimationFrame(() => {
+        // Simple concurrency guard: if WASM is still churning, skip this frame
+        // to prevent stacking up massive lag.
+        if (isProcessing) return;
+        runPipeline();
+    });
   }
 </script>
 
 <div class="min-h-screen bg-neutral-950 text-neutral-200 font-sans flex overflow-hidden">
-  
+   
   <div class="w-80 flex-shrink-0 border-r border-neutral-800 bg-neutral-900 overflow-y-auto h-screen p-4 custom-scrollbar z-20">
     <div class="mb-6 sticky top-0 bg-neutral-900 pb-4 z-10 border-b border-neutral-800">
        <h1 class="text-xl font-bold bg-gradient-to-r from-orange-400 to-red-500 bg-clip-text text-transparent">
@@ -177,14 +190,14 @@
                                         max={val > 10 ? val * 2 : 10} 
                                         step="0.1"
                                         value={val} 
-                                        on:change={(e) => updateParam(index, key, parseFloat(e.target.value))}
+                                        on:input={(e) => updateParam(index, key, parseFloat(e.target.value))}
                                         class="flex-1 h-1 bg-neutral-800 rounded-lg appearance-none cursor-pointer"
                                     />
                                     <input 
                                         type="number" 
                                         step="0.1"
                                         value={val} 
-                                        on:change={(e) => updateParam(index, key, parseFloat(e.target.value))}
+                                        on:input={(e) => updateParam(index, key, parseFloat(e.target.value))}
                                         class="w-12 bg-neutral-900 border border-neutral-800 rounded px-1 py-0.5 text-xs text-right text-orange-400 focus:border-orange-500 focus:outline-none"
                                     />
                                 </div>
@@ -192,7 +205,7 @@
                                 <input 
                                     type="text" 
                                     value={val} 
-                                    on:change={(e) => updateParam(index, key, e.target.value)}
+                                    on:input={(e) => updateParam(index, key, e.target.value)}
                                     class="bg-neutral-900 border border-neutral-800 rounded px-2 py-1 text-xs text-blue-400 focus:border-blue-500 focus:outline-none w-full"
                                 />
                             {/if}
@@ -216,7 +229,7 @@
                  <span class="text-xs text-red-400 ml-4 max-w-md truncate">{errorMessage}</span>
               {/if}
           </div>
-          
+           
           {#if processedResult}
             <div class="flex items-center space-x-6">
                  {#if processingTime > 0}
