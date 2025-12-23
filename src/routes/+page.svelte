@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   // Ensure subsample_bayer is exported in your Rust lib.rs
-  import init, { get_raw_img, run_wasm_pixel_pipeline, crop_bayer_center } from "../pichromatic-pipeline/pichromatic_pipeline.js";
+  import init, { get_raw_img_js, crop_bayer_center, get_image_metadata, run_pixel_pipeline_js, get_pixel_pipeline, get_image_rgb_data} from "../pichromatic-pipeline/pichromatic_pipeline.js";
 
   // --- App State ---
   let isReady = false;
@@ -10,21 +10,22 @@
   let errorMessage = "";
     
   // Data State
-  let decodedRawImage = null;    // Full Resolution
-  let lowDecodedRawImage = null; // Subsampled (Fast)
-  let processedResult = null;    
+  let decodedRawImage: number | null = null;    // Full Resolution
+  let lowDecodedRawImage: number | null = null; // Subsampled (Fast)
+  let processedResult: number | null = null;    
+  let pixelPipeline = null;
     
-  let canvasRef;
-  let processingTime = 0;
+  let canvasRef: HTMLCanvasElement | null = null;
+  let processingTime: number = 0;
   let currentMode = "None"; // 'preview' or 'final'
    
   // --- Concurrency State ---
-  let rafId;
+  let rafId: number;
 
   // --- Pipeline Configuration ---
   let pipeline = {
     pipeline_modules: [
-      { name: "Demosaic", algorithm: "fast" }, 
+      { name: "Demosaic", algorithm: "Markesteijn" }, 
       { name: "CFACoeffs" },
       { name: "HighlightReconstruction" },
       { name: "Exp", ev: 3.0 },
@@ -61,16 +62,19 @@
       status = "Decoding RAW data...";
       
       // 1. Decode Full Res
-      decodedRawImage = get_raw_img(fileBytes);
+      decodedRawImage = get_raw_img_js(fileBytes);
+      let metadata_string = get_image_metadata(decodedRawImage)
+      let metadata = JSON.parse(metadata_string)
+      let factor = (Math.min(metadata.width, metadata.height)/512);
       
       // 2. Create Low Res (Factor 4 = 1/16th pixels)
-      lowDecodedRawImage = crop_bayer_center(decodedRawImage, 4);
-      
-      console.log("Full Res:", decodedRawImage);
-      console.log("Low Res:", lowDecodedRawImage);
+      lowDecodedRawImage = crop_bayer_center(decodedRawImage, Math.round(factor));
       
       // 3. Initial Run (High Res)
       await runPipeline("final");
+      //await tick();
+      //isProcessing = true;
+      //await runPipeline("final");
       
     } catch (err) {
       console.error(err);
@@ -103,16 +107,17 @@
 
     try {
       const jsonConfig = JSON.stringify(pipeline);
-      
-      // Rust Call
-      const result = run_wasm_pixel_pipeline(sourceImage, jsonConfig);
+
+      pixelPipeline = get_pixel_pipeline(jsonConfig);
+      let image_metadata = get_image_metadata(sourceImage);
+      const result = run_pixel_pipeline_js(sourceImage, pixelPipeline);
 
       processedResult = result;
       await tick();
       drawToCanvas(processedResult);
 
       const end = performance.now();
-      processingTime = (end - start).toFixed(2);
+      processingTime = end - start;
       status = mode === "preview" ? "Preview Active" : "Final Render Done";
 
     } catch (e) {
@@ -124,27 +129,32 @@
     }
   }
 
-  function drawToCanvas(imageData) {
+  function drawToCanvas(imageData: number) {
     if (!canvasRef || !imageData) return;
-     
-    canvasRef.width = imageData.width;
-    canvasRef.height = imageData.height;
+
+    let metadata = JSON.parse(get_image_metadata(imageData));
+
+    canvasRef.width = metadata.width;
+    canvasRef.height = metadata.height;
     const ctx = canvasRef.getContext('2d');
-     
-    const src = imageData.data;
-    const totalPixels = imageData.width * imageData.height;
-    const dst = new Uint8ClampedArray(totalPixels * 4);
-     
-    for (let i = 0; i < totalPixels; i++) {
-        const srcIdx = i * 3;
-        const dstIdx = i * 4;
-        dst[dstIdx]     = src[srcIdx];    
-        dst[dstIdx + 1] = src[srcIdx + 1]; 
-        dst[dstIdx + 2] = src[srcIdx + 2]; 
-        dst[dstIdx + 3] = 255;             
+    if(!ctx) {
+      throw "cant fin canvas ref"
     }
-     
-    ctx.putImageData(new ImageData(dst, imageData.width, imageData.height), 0, 0);
+    ctx.filter = "blur(100px)";
+
+    const src = get_image_rgb_data(imageData);
+    const totalPixels = metadata.width * metadata.height;
+    const dst = new Uint8ClampedArray(totalPixels * 4);
+
+    for (let i = 0; i < totalPixels; i++) {
+      const srcIdx = i * 3;
+      const dstIdx = i * 4;
+      dst[dstIdx]     = src[srcIdx];    
+      dst[dstIdx + 1] = src[srcIdx + 1]; 
+      dst[dstIdx + 2] = src[srcIdx + 2]; 
+      dst[dstIdx + 3] = 255;             
+    }
+    ctx.putImageData(new ImageData(dst, metadata.width, metadata.height), 0, 0);
   }
 
   // --- UPDATED: Split Event Handlers ---
@@ -209,7 +219,7 @@
             <canvas 
                 bind:this={canvasRef}
                 class="shadow-2xl border border-neutral-800 transition-opacity duration-300"
-                style="width: 100%; height: 100%; object-fit: contain; image-rendering: high-quality; image-rendering: -webkit-optimize-contrast;"
+                style="width: 100%; height: 100%; object-fit: contain; filter: blur({(isProcessing || currentMode === "preview")? '0.1em' : '0em'})"
             ></canvas>
           {:else}
              <div class="flex flex-col items-center justify-center text-neutral-600 space-y-4">
@@ -243,51 +253,53 @@
 
     <div class="space-y-4 pb-10">
       {#each pipeline.pipeline_modules.toReversed() as module, index}
-        <div class="bg-neutral-950 border border-neutral-800 rounded-lg p-3 hover:border-neutral-700 transition-colors group">
-            <div class="flex items-center justify-between mb-2">
-                <span class="text-sm font-bold text-neutral-300 group-hover:text-orange-400 transition-colors">{module.name}</span>
-                <span class="text-[10px] text-neutral-600 font-mono bg-neutral-900 px-1.5 py-0.5 rounded">MOD {(pipeline.pipeline_modules.length)-index}</span>
-            </div>
+        {@const realIndex = pipeline.pipeline_modules.length - 1 - index} 
 
-            <div class="space-y-3 pl-1 border-l border-neutral-800 ml-1">
-                {#each Object.entries(module) as [key, val]}
-                    {#if key !== 'name'}
-                        <div class="flex flex-col space-y-1">
-                            <label class="text-[10px] uppercase tracking-wider text-neutral-500">{key}</label>
-                            {#if typeof val === 'number'}
-                                <div class="flex items-center space-x-2">
-                                    <input 
-                                        type="range" 
-                                        min={val < 1 ? 0 : 0} 
-                                        max={val > 10 ? val * 2 : 10} 
-                                        step="0.1"
-                                        value={val} 
-                                        on:input={(e) => handleInput(index, key, parseFloat(e.target.value))}
-                                        on:change={(e) => handleChange(index, key, parseFloat(e.target.value))}
-                                        class="flex-1 h-1 bg-neutral-800 rounded-lg appearance-none cursor-pointer"
-                                    />
-                                    <input 
-                                        type="number" 
-                                        step="0.1"
-                                        value={val} 
-                                        on:input={(e) => handleInput(index, key, parseFloat(e.target.value))}
-                                        on:change={(e) => handleChange(index, key, parseFloat(e.target.value))}
-                                        class="w-12 bg-neutral-900 border border-neutral-800 rounded px-1 py-0.5 text-xs text-right text-orange-400 focus:border-orange-500 focus:outline-none"
-                                    />
-                                </div>
-                            {:else}
-                                <input 
-                                    type="text" 
-                                    value={val} 
-                                    on:input={(e) => handleInput(index, key, e.target.value)}
-                                    on:change={(e) => handleChange(index, key, e.target.value)}
-                                    class="bg-neutral-900 border border-neutral-800 rounded px-2 py-1 text-xs text-blue-400 focus:border-blue-500 focus:outline-none w-full"
-                                />
-                            {/if}
-                        </div>
-                    {/if}
-                {/each}
-            </div>
+        <div class="bg-neutral-950 border border-neutral-800 rounded-lg p-3 hover:border-neutral-700 transition-colors group">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-sm font-bold text-neutral-300 group-hover:text-orange-400 transition-colors">{module.name}</span>
+            <span class="text-[10px] text-neutral-600 font-mono bg-neutral-900 px-1.5 py-0.5 rounded">MOD {realIndex}</span>
+          </div>
+
+          <div class="space-y-3 pl-1 border-l border-neutral-800 ml-1">
+            {#each Object.entries(module) as [key, val]}
+              {#if key !== 'name'}
+                <div class="flex flex-col space-y-1">
+                  <label class="text-[10px] uppercase tracking-wider text-neutral-500">{key}</label>
+                  {#if typeof val === 'number'}
+                    <div class="flex items-center space-x-2">
+                      <input 
+                        type="range" 
+                        min={val < 1 ? 0 : 0} 
+                        max={val > 10 ? val * 2 : 10} 
+                        step="0.1"
+                        value={val} 
+                        on:input={(e) => handleInput(realIndex, key, parseFloat(e.target.value))}
+                        on:change={(e) => handleChange(realIndex, key, parseFloat(e.target.value))}
+                        class="flex-1 h-1 bg-neutral-800 rounded-lg appearance-none cursor-pointer"
+                      />
+                      <input 
+                        type="number" 
+                        step="0.1"
+                        value={val} 
+                        on:input={(e) => handleInput(realIndex, key, parseFloat(e.target.value))}
+                        on:change={(e) => handleChange(realIndex, key, parseFloat(e.target.value))}
+                        class="w-12 bg-neutral-900 border border-neutral-800 rounded px-1 py-0.5 text-xs text-right text-orange-400 focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
+                  {:else}
+                    <input 
+                      type="text" 
+                      value={val} 
+                      on:input={(e) => handleInput(realIndex, key, e.target.value)}
+                      on:change={(e) => handleChange(realIndex, key, e.target.value)}
+                      class="bg-neutral-900 border border-neutral-800 rounded px-2 py-1 text-xs text-blue-400 focus:border-blue-500 focus:outline-none w-full"
+                    />
+                  {/if}
+                </div>
+              {/if}
+            {/each}
+          </div>
         </div>
       {/each}
     </div>
@@ -295,8 +307,8 @@
 </div>
 
 <style>
-  .custom-scrollbar::-webkit-scrollbar { width: 6px; }
-  .custom-scrollbar::-webkit-scrollbar-track { background: #171717; }
-  .custom-scrollbar::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
-  .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #444; }
+.custom-scrollbar::-webkit-scrollbar { width: 6px; }
+.custom-scrollbar::-webkit-scrollbar-track { background: #171717; }
+.custom-scrollbar::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
+.custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #444; }
 </style>
